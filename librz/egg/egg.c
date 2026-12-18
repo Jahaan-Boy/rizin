@@ -461,18 +461,55 @@ RZ_API void rz_egg_append(RzEgg *egg, const char *src) {
 	rz_buf_append_bytes(egg->src, (const ut8 *)src, strlen(src));
 }
 
+/**
+ * \brief Read all bytes from \p b into a newly allocated buffer.
+ * \param b Buffer to read from.
+ * \param out_sz Output parameter receiving the buffer size in bytes.
+ * \return Newly allocated buffer (caller must free), or NULL if empty or on failure.
+ */
+static RZ_OWN ut8 *egg_read_buf(RZ_NULLABLE RzBuffer *b, RZ_NONNULL RZ_OUT ut64 *out_sz) {
+	rz_return_val_if_fail(out_sz, NULL);
+	*out_sz = 0;
+	if (!b) {
+		return NULL;
+	}
+	ut64 sz = rz_buf_size(b);
+	if (!sz || sz > SIZE_MAX || sz > ST64_MAX) {
+		return NULL;
+	}
+	ut8 *buf = malloc((size_t)sz);
+	if (!buf) {
+		return NULL;
+	}
+	if (rz_buf_read_at(b, 0, buf, sz) != (st64)sz) {
+		free(buf);
+		return NULL;
+	}
+	*out_sz = sz;
+	return buf;
+}
+
 /* JIT : TODO: accept arguments here */
 RZ_API int rz_egg_run(RzEgg *egg) {
 	ut64 tmpsz;
-	const ut8 *tmp = rz_buf_data(egg->bin, &tmpsz);
-	bool res = rz_sys_run(tmp, tmpsz);
+	ut8 *tmp = egg_read_buf(egg->bin, &tmpsz);
+	if (!tmp) {
+		return false;
+	}
+	bool res = tmpsz <= INT_MAX ? rz_sys_run(tmp, (int)tmpsz) : false;
+	free(tmp);
 	return res;
 }
 
 RZ_API int rz_egg_run_rop(RzEgg *egg) {
 	ut64 sz;
-	const ut8 *tmp = rz_buf_data(egg->bin, &sz);
-	return rz_sys_run_rop(tmp, sz);
+	ut8 *tmp = egg_read_buf(egg->bin, &sz);
+	if (!tmp) {
+		return false;
+	}
+	int res = sz <= INT_MAX ? rz_sys_run_rop(tmp, (int)sz) : false;
+	free(tmp);
+	return res;
 }
 
 #define RZ_EGG_FILL_TYPE_TRAP
@@ -570,12 +607,18 @@ RZ_API int rz_egg_shellcode(RZ_NONNULL RZ_BORROW RzEgg *egg, const char *name) {
 				rz_iterator_fini(&iter);
 				return false;
 			}
-			ut64 tmpsz;
-			const ut8 *tmp = rz_buf_data(b, &tmpsz);
-			rz_egg_raw(egg, tmp, tmpsz);
+			ut64 tmpsz = rz_buf_size(b);
+			bool ok = true;
+			if (tmpsz > 0) {
+				ut8 *tmp = egg_read_buf(b, &tmpsz);
+				ok = tmp && tmpsz <= INT_MAX && rz_egg_raw(egg, tmp, (int)tmpsz);
+				free(tmp);
+			} else {
+				ok = rz_egg_raw(egg, (const ut8 *)"", 0);
+			}
 			rz_buf_free(b);
 			rz_iterator_fini(&iter);
-			return true;
+			return ok;
 		}
 	}
 	rz_iterator_fini(&iter);
@@ -638,22 +681,32 @@ RZ_API void rz_egg_finalize(RzEgg *egg) {
 		egg->bin = rz_buf_new_with_bytes(NULL, 0);
 	}
 	rz_list_foreach (egg->patches, iter, ep) {
+		ut64 sz = rz_buf_size(ep->b);
+		if (!sz) {
+			continue;
+		}
+		ut8 *buf = egg_read_buf(ep->b, &sz);
+		if (!buf) {
+			RZ_LOG_ERROR("egg: failed to read patch buffer\n");
+			return;
+		}
 		if (ep->off < 0) {
-			ut64 sz;
-			const ut8 *buf = rz_buf_data(ep->b, &sz);
-			rz_egg_append_bytes(egg, buf, sz);
+			if (sz <= INT_MAX) {
+				rz_egg_append_bytes(egg, buf, (int)sz);
+			}
 		} else if (ep->off < rz_buf_size(egg->bin)) {
-			ut64 sz;
-			const ut8 *buf = rz_buf_data(ep->b, &sz);
-			int r = rz_buf_write_at(egg->bin, ep->off, buf, sz);
-			if (r < sz) {
+			st64 r = rz_buf_write_at(egg->bin, ep->off, buf, sz);
+			if (r < (st64)sz) {
+				free(buf);
 				RZ_LOG_ERROR("egg: error during patch\n");
 				return;
 			}
 		} else {
+			free(buf);
 			RZ_LOG_ERROR("egg: cannot patch outside\n");
 			return;
 		}
+		free(buf);
 	}
 }
 

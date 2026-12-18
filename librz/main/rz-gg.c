@@ -86,6 +86,48 @@ static void list(RzEgg *egg) {
 	rz_iterator_fini(&iter);
 }
 
+/**
+ * \brief Write a scanned buffer chunk to standard output.
+ * \param buf Chunk bytes to write.
+ * \param len Size of \p buf in bytes.
+ * \param user Unused user context.
+ * \return Number of bytes written, or 0 on error.
+ */
+static ut64 rz_gg_write_stdout_scan(const ut8 *buf, ut64 len, void *user) {
+	(void)user;
+	size_t chunk = (size_t)RZ_MIN(len, (ut64)INT_MAX);
+	int w = write(1, buf, (unsigned int)chunk);
+	return w > 0 ? (ut64)w : 0;
+}
+
+/**
+ * \brief Read all bytes from \p b into a newly allocated buffer.
+ * \param b Buffer to read from.
+ * \param out_sz Output parameter receiving the buffer size in bytes.
+ * \return Newly allocated buffer (caller must free), or NULL on failure.
+ */
+static ut8 *rz_gg_read_buf(RzBuffer *b, ut64 *out_sz) {
+	rz_return_val_if_fail(out_sz, NULL);
+	*out_sz = 0;
+	if (!b) {
+		return NULL;
+	}
+	ut64 sz = rz_buf_size(b);
+	if (sz > SIZE_MAX || sz > ST64_MAX) {
+		return NULL;
+	}
+	ut8 *buf = malloc((size_t)(sz ? sz : 1));
+	if (!buf) {
+		return NULL;
+	}
+	if (sz > 0 && rz_buf_read_at(b, 0, buf, sz) != (st64)sz) {
+		free(buf);
+		return NULL;
+	}
+	*out_sz = sz;
+	return buf;
+}
+
 static bool create(const char *format, const char *arch, int bits, const ut8 *code, int codelen) {
 	bool ok = false;
 
@@ -95,9 +137,8 @@ static bool create(const char *format, const char *arch, int bits, const ut8 *co
 	rz_bin_arch_options_init(&opts, arch, bits);
 	b = rz_bin_create(bin, format, code, codelen, NULL, 0, &opts);
 	if (b) {
-		ut64 blen;
-		const ut8 *tmp = rz_buf_data(b, &blen);
-		if (write(1, tmp, blen) == blen) {
+		ut64 blen = rz_buf_size(b);
+		if (rz_buf_fwd_scan(b, 0, blen, rz_gg_write_stdout_scan, NULL) == blen) {
 			ok = true;
 		} else {
 			RZ_LOG_ERROR("rz-gg: rz-gg: failed to write buffer\n");
@@ -545,9 +586,8 @@ RZ_API int rz_main_rz_gg(int argc, const char **argv) {
 		}
 		b = rz_egg_get_bin(egg);
 		if (show_raw) {
-			ut64 blen;
-			const ut8 *tmp = rz_buf_data(b, &blen);
-			if (write(1, tmp, blen) != blen) {
+			ut64 blen = rz_buf_size(b);
+			if (rz_buf_fwd_scan(b, 0, blen, rz_gg_write_stdout_scan, NULL) != blen) {
 				RZ_LOG_ERROR("rz-gg: failed to write buffer\n");
 				goto fail;
 			}
@@ -558,7 +598,11 @@ RZ_API int rz_main_rz_gg(int argc, const char **argv) {
 			}
 			char *code = NULL;
 			ut64 tmpsz;
-			const ut8 *tmp = rz_buf_data(b, &tmpsz);
+			ut8 *tmp = rz_gg_read_buf(b, &tmpsz);
+			if (!tmp) {
+				RZ_LOG_ERROR("rz-gg: failed to read buffer\n");
+				goto fail;
+			}
 			switch (*format) {
 			case 'c':
 				code = rz_lang_byte_array(tmp, tmpsz, RZ_LANG_BYTE_ARRAY_C_CPP_BYTES);
@@ -594,15 +638,18 @@ RZ_API int rz_main_rz_gg(int argc, const char **argv) {
 				break;
 			case 'e': // ELF
 			case 'm': // MACH0
-				if (!create(format, arch, bits, tmp, tmpsz)) {
+				if (tmpsz > INT_MAX || !create(format, arch, bits, tmp, (int)tmpsz)) {
+					free(tmp);
 					RZ_LOG_ERROR("rz-gg: error in creating binary\n");
 					goto fail;
 				}
 				break;
 			default:
+				free(tmp);
 				RZ_LOG_ERROR("rz-gg: unknown executable format (%s)\n", format);
 				goto fail;
 			}
+			free(tmp);
 		}
 	}
 	if (fd != -1) {

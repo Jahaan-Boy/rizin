@@ -3246,9 +3246,14 @@ RZ_IPI RzCmdStatus rz_cmd_debug_inject_egg_handler(RzCore *core, int argc, const
 	b = rz_egg_get_bin(egg);
 	rz_asm_set_pc(core->rasm, core->offset);
 	rz_reg_arena_push(core->dbg->reg);
-	ut64 tmpsz;
-	const ut8 *tmp = rz_buf_data(b, &tmpsz);
-	rz_debug_execute(core->dbg, tmp, tmpsz, 0);
+	ut64 tmpsz = b ? rz_buf_size(b) : 0;
+	if (tmpsz > 0 && tmpsz <= INT_MAX) {
+		ut8 *tmp = malloc((size_t)tmpsz);
+		if (tmp && rz_buf_read_at(b, 0, tmp, tmpsz) == (st64)tmpsz) {
+			rz_debug_execute(core->dbg, tmp, (int)tmpsz, 0);
+		}
+		free(tmp);
+	}
 	rz_reg_arena_pop(core->dbg->reg);
 	return RZ_CMD_STATUS_OK;
 }

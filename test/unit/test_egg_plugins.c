@@ -66,6 +66,28 @@ static bool test_egg_shellcode_variants_and_leaks(void) {
 	mu_end;
 }
 
+static ut8 *read_egg_bin(RzEgg *egg, ut64 *out_sz) {
+	RzBuffer *b = rz_egg_get_bin(egg);
+	*out_sz = 0;
+	if (!b) {
+		return NULL;
+	}
+	ut64 sz = rz_buf_size(b);
+	if (!sz || sz > SIZE_MAX || sz > ST64_MAX) {
+		return NULL;
+	}
+	ut8 *buf = malloc((size_t)sz);
+	if (!buf) {
+		return NULL;
+	}
+	if (rz_buf_read_at(b, 0, buf, sz) != (st64)sz) {
+		free(buf);
+		return NULL;
+	}
+	*out_sz = sz;
+	return buf;
+}
+
 static bool verify_x86_xor_decode_in_esil(int bits, const ut8 *raw_payload, size_t payload_len, const char *key_str) {
 	const ut64 code_addr = 0x1000;
 	const ut8 guard_byte = 0xaa;
@@ -76,6 +98,7 @@ static bool verify_x86_xor_decode_in_esil(int bits, const ut8 *raw_payload, size
 	}
 	bool ok = false;
 	RzCore *core = NULL;
+	ut8 *enc = NULL;
 	if (!rz_egg_raw(egg, raw_payload, (int)payload_len) || !rz_egg_assemble(egg)) {
 		goto beach;
 	}
@@ -84,7 +107,7 @@ static bool verify_x86_xor_decode_in_esil(int bits, const ut8 *raw_payload, size
 		goto beach;
 	}
 	ut64 enc_sz = 0;
-	const ut8 *enc = rz_buf_data(rz_egg_get_bin(egg), &enc_sz);
+	enc = read_egg_bin(egg, &enc_sz);
 	size_t hdr_len = payload_len <= 0x7f ? 24 : 25;
 	if (!enc || enc_sz != hdr_len + payload_len) {
 		goto beach;
@@ -134,6 +157,7 @@ static bool verify_x86_xor_decode_in_esil(int bits, const ut8 *raw_payload, size
 	free(decoded);
 
 beach:
+	free(enc);
 	rz_core_free(core);
 	rz_egg_free(egg);
 	return ok;
@@ -151,10 +175,12 @@ static bool test_egg_xor_encoder_validation(void) {
 	rz_egg_option_set(egg, "key", "0x122");
 	mu_assert_true(rz_egg_encode(egg, "xor"), "wrapped key 0x122 succeeds");
 	ut64 sz = 0;
-	const ut8 *enc = rz_buf_data(rz_egg_get_bin(egg), &sz);
+	ut8 *enc = read_egg_bin(egg, &sz);
+	mu_assert_notnull(enc, "read encoded egg buffer");
 	mu_assert_eq(sz, 26, "encoded length");
 	mu_assert_eq(enc[sz - 2], 0x90 ^ 0x22, "first payload byte xored");
 	mu_assert_eq(enc[sz - 1], 0xc3 ^ 0x22, "second payload byte xored");
+	free(enc);
 
 	// Execute polyglot x86-32 and x86-64 XOR decoder stubs in ESIL for <= 127B and > 127B payloads
 	const ut8 short_sc[] = { 0x31, 0xc0, 0x90, 0xc3 };

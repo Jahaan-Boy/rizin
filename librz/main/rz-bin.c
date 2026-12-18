@@ -1105,9 +1105,8 @@ RZ_API int rz_main_rz_bin(int argc, const char **argv) {
 		rz_bin_arch_options_init(&opts, arch, bits);
 		b = rz_bin_create(bin, create, code, codelen, data, datalen, &opts);
 		if (b) {
-			ut64 tmpsz;
-			const ut8 *tmp = rz_buf_data(b, &tmpsz);
-			if (rz_file_dump(file, tmp, tmpsz, 0)) {
+			ut64 tmpsz = rz_buf_size(b);
+			if (rz_buf_dump(b, file)) {
 				eprintf("Dumped %" PFMT64d " bytes in '%s'\n",
 					tmpsz, file);
 				(void)rz_file_chmod(file, "+x", 0);

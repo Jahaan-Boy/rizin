@@ -129,13 +129,25 @@ RZ_API void rz_io_free(RzIO *io) {
 	}
 }
 
+/**
+ * \brief Write a scanned buffer chunk into an RzIODesc.
+ * \param buf Chunk bytes to write.
+ * \param len Size of \p buf in bytes.
+ * \param user Target RzIODesc pointer.
+ * \return Number of bytes written, or 0 on error.
+ */
+static ut64 io_open_buffer_fwd_scan(const ut8 *buf, ut64 len, void *user) {
+	RzIODesc *desc = user;
+	int written = rz_io_desc_write(desc, buf, len);
+	return written > 0 ? (ut64)written : 0;
+}
+
 RZ_API RzIODesc *rz_io_open_buffer(RzIO *io, RzBuffer *b, int perm, int mode) {
 	ut64 bufSize = rz_buf_size(b);
 	char *uri = rz_str_newf("malloc://%" PFMT64d, bufSize);
 	RzIODesc *desc = rz_io_open_nomap(io, uri, perm, mode);
-	if (desc) {
-		const ut8 *tmp = rz_buf_data(b, &bufSize);
-		rz_io_desc_write(desc, tmp, bufSize);
+	if (desc && bufSize > 0) {
+		rz_buf_fwd_scan(b, 0, bufSize, io_open_buffer_fwd_scan, desc);
 	}
 	free(uri);
 	return desc;
